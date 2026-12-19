@@ -18,6 +18,11 @@ import {
 } from '../../shared/appConfig'
 
 export const defaultConfig: IAppConfig = {
+  mcpEnabled: false,
+  mcpAllowWrites: false,
+  mcpAutoApprove: false,
+  mcpPort: 28765,
+  mcpToken: '',
   core: 'mihomo',
   enableSmartCore: false,
   enableSmartOverride: true,

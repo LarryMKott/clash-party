@@ -7,8 +7,7 @@ import {
   getProfileConfig,
   removeProfileItem as remove,
   reorderProfileItems as reorder,
-  setProfileConfig as set,
-  updateProfileItem as update
+  setProfileConfig as set
 } from '@renderer/utils/ipc'
 import { createConfigContext } from './create-config-context'
 
@@ -20,12 +19,11 @@ const { Provider, useConfig } = createConfigContext<IProfileConfig>({
 
 interface ProfileConfigContextType {
   profileConfig: IProfileConfig | undefined
-  setProfileConfig: (config: IProfileConfig) => Promise<void>
-  reorderProfileItems: (order: string[]) => Promise<void>
+  setProfileConfig: (config: IProfileConfig) => Promise<boolean>
+  reorderProfileItems: (order: string[]) => Promise<boolean>
   mutateProfileConfig: () => void
-  addProfileItem: (item: Partial<IProfileItem>) => Promise<void>
-  updateProfileItem: (item: IProfileItem) => Promise<void>
-  removeProfileItem: (id: string) => Promise<void>
+  addProfileItem: (item: Partial<IProfileItem>) => Promise<boolean>
+  removeProfileItem: (id: string) => Promise<boolean>
   changeCurrentProfile: (id: string) => Promise<void>
 }
 
@@ -47,11 +45,13 @@ const ProfileConfigContextWrapper: React.FC<{ children: ReactNode }> = ({ childr
 
   const withErrorHandling = useCallback(
     (action: () => Promise<void>, errorKey: string, updateTray = true) =>
-      async () => {
+      async (): Promise<boolean> => {
         try {
           await action()
+          return true
         } catch (e) {
           await showError(e, t(errorKey))
+          return false
         } finally {
           mutate()
           if (updateTray) {
@@ -87,12 +87,6 @@ const ProfileConfigContextWrapper: React.FC<{ children: ReactNode }> = ({ childr
     [withErrorHandling]
   )
 
-  const updateProfileItem = useCallback(
-    (item: IProfileItem) =>
-      withErrorHandling(() => update(item), 'common.error.updateProfileFailed')(),
-    [withErrorHandling]
-  )
-
   const processChange = useCallback(async () => {
     if (pendingTask.current) return
 
@@ -121,15 +115,13 @@ const ProfileConfigContextWrapper: React.FC<{ children: ReactNode }> = ({ childr
     async (id: string) => {
       if (targetProfileId.current === id) return
 
-      if (config) {
-        mutate({ ...config, current: id }, false)
-        window.electron.ipcRenderer.send('updateTrayMenu')
-      }
+      mutate((prev) => (prev ? { ...prev, current: id } : prev), false)
+      window.electron.ipcRenderer.send('updateTrayMenu')
 
       targetProfileId.current = id
       await processChange()
     },
-    [config, mutate, processChange]
+    [mutate, processChange]
   )
 
   React.useEffect(() => {
@@ -147,7 +139,6 @@ const ProfileConfigContextWrapper: React.FC<{ children: ReactNode }> = ({ childr
         mutateProfileConfig: mutate,
         addProfileItem,
         removeProfileItem,
-        updateProfileItem,
         changeCurrentProfile
       }}
     >

@@ -1,4 +1,5 @@
 import { TitleBarOverlayOptions } from 'electron'
+import type { McpAgent, McpAgentImportResult } from '../../../shared/mcp-agents'
 import type {
   TrafficUsageAggregate,
   TrafficUsageBreakdownQuery,
@@ -77,6 +78,7 @@ interface IpcApi {
   // Config
   getAppConfig: (force?: boolean) => Promise<IAppConfig>
   patchAppConfig: (patch: Partial<IAppConfig>) => Promise<void>
+  importMcpAgent: (agent: McpAgent) => Promise<McpAgentImportResult>
   setControlDns: (enabled: boolean, confirmation?: string) => Promise<IControlDnsApplyResult>
   takeDnsOverrideAutoDisabledNotice: () => Promise<boolean>
   getControledMihomoConfig: (force?: boolean) => Promise<Partial<IMihomoConfig>>
@@ -109,7 +111,7 @@ interface IpcApi {
   removeProfileItem: (id: string) => Promise<void>
   updateProfileItem: (
     item: IProfileItem,
-    localOptions?: import('../../../shared/local-config').LocalSubscriptionOptions
+    localOptions?: import('../../../shared/local-config').LocalSubscriptionOptions | null
   ) => Promise<void>
   changeCurrentProfile: (id: string) => Promise<void>
   addProfileUpdater: (item: IProfileItem) => Promise<void>
@@ -131,17 +133,25 @@ interface IpcApi {
   getRuntimeConfigStr: () => Promise<string>
   getRuleStr: (id: string) => Promise<string>
   setRuleStr: (id: string, str: string) => Promise<void>
-  getLocalConfig: () => Promise<import('../../../shared/local-config').LocalState>
-  getLocalNode: (name?: string) => Promise<import('../../../shared/local-config').LocalObject>
-  createLocalNodes: (values: import('../../../shared/local-config').LocalObject[]) => Promise<void>
+  getLocalConfig: (id?: string) => Promise<import('../../../shared/local-config').LocalDraft>
+  getLocalNode: (
+    name?: string,
+    id?: string
+  ) => Promise<import('../../../shared/local-config').LocalObject>
+  createLocalNodes: (
+    values: import('../../../shared/local-config').LocalObject[],
+    id?: string
+  ) => Promise<void>
   saveLocalNode: (
     name: string,
     value: import('../../../shared/local-config').LocalObject,
-    expected: import('../../../shared/local-config').LocalObject
+    expected: import('../../../shared/local-config').LocalObject,
+    id?: string
   ) => Promise<void>
   removeLocalNode: (
     name: string,
-    expected: import('../../../shared/local-config').LocalObject
+    expected: import('../../../shared/local-config').LocalObject,
+    id?: string
   ) => Promise<void>
   getLocalRulesEditor: () => Promise<import('../../../shared/local-config').LocalRuleEditor>
   saveLocalRules: (
@@ -170,18 +180,17 @@ interface IpcApi {
     name: string,
     expected: import('../../../shared/local-config').LocalObject
   ) => Promise<void>
-  saveLocalDraft: (
-    draft: import('../../../shared/local-config').LocalDraft
-  ) => Promise<import('../../../shared/local-config').LocalPreview>
-  previewLocalConfig: () => Promise<import('../../../shared/local-config').LocalPreview>
-  publishLocalConfig: (
-    draft?: import('../../../shared/local-config').LocalDraft
-  ) => Promise<import('../../../shared/local-config').LocalPreview>
-  exportLocalConfig: () => Promise<
-    import('../../../shared/local-config').LocalPreview & { path?: string }
-  >
-  refreshLocalSource: (id: string) => Promise<import('../../../shared/local-config').LocalPreview>
-  removeLocalSource: (id: string) => Promise<import('../../../shared/local-config').LocalPreview>
+  saveLocalProvider: (
+    kind: 'proxy-providers' | 'rule-providers',
+    name: string | undefined,
+    nextName: string,
+    value: import('../../../shared/local-config').LocalObject | null,
+    expected?: import('../../../shared/local-config').LocalObject
+  ) => Promise<void>
+  previewLocalConfig: (id?: string) => Promise<import('../../../shared/local-config').LocalPreview>
+  exportLocalConfig: (
+    id?: string
+  ) => Promise<import('../../../shared/local-config').LocalPreview & { path?: string }>
   getFilePath: (ext: string[], title?: string, filterName?: string) => Promise<string[] | undefined>
   readTextFile: (filePath: string) => Promise<string>
   readImageFileDataURL: (filePath: string) => Promise<string>
@@ -195,15 +204,17 @@ interface IpcApi {
   quitWithoutCore: () => Promise<void>
   // System
   triggerSysProxy: (enable: boolean) => Promise<void>
-  checkTunPermissions: () => Promise<boolean>
   grantTunPermissions: () => Promise<void>
-  manualGrantCorePermition: () => Promise<void>
   checkAdminPrivileges: () => Promise<boolean>
   restartAsAdmin: () => Promise<void>
   checkMihomoCorePermissions: () => Promise<boolean>
+  requestTunPermissions: () => Promise<void>
   checkHighPrivilegeCore: () => Promise<boolean>
   showTunPermissionDialog: () => Promise<boolean>
   showErrorDialog: (title: string, message: string) => Promise<void>
+  getTunElevationStatus: () => Promise<ITunElevationStatus>
+  uninstallTunService: () => Promise<void>
+  submitSudoPassword: (requestId: string, password: string | null) => Promise<boolean>
   openUWPTool: () => Promise<void>
   setupFirewall: () => Promise<void>
   getInterfaces: () => Promise<Record<string, NetworkInterfaceInfo[]>>
@@ -241,6 +252,12 @@ interface IpcApi {
   subStoreFrontendPort: () => Promise<number>
   subStoreSubs: () => Promise<ISubStoreSub[]>
   subStoreCollections: () => Promise<ISubStoreSub[]>
+  shouldUseSubStoreNativeView: () => Promise<boolean>
+  showSubStoreView: (
+    url: string,
+    bounds: { x: number; y: number; width: number; height: number }
+  ) => Promise<boolean>
+  hideSubStoreView: () => Promise<void>
   // Theme
   resolveThemes: () => Promise<{ key: string; label: string; content: string }[]>
   fetchThemes: () => Promise<void>
@@ -258,6 +275,7 @@ interface IpcApi {
   triggerMainWindow: () => Promise<void>
   showFloatingWindow: () => Promise<void>
   closeFloatingWindow: () => Promise<void>
+  recreateFloatingWindow: () => Promise<void>
   showContextMenu: () => Promise<void>
   setAlwaysOnTop: (alwaysOnTop: boolean) => Promise<void>
   isAlwaysOnTop: () => Promise<boolean>
@@ -339,6 +357,7 @@ export const {
   // Config
   getAppConfig,
   patchAppConfig,
+  importMcpAgent,
   setControlDns,
   takeDnsOverrideAutoDisabledNotice,
   getControledMihomoConfig,
@@ -389,12 +408,9 @@ export const {
   saveLocalProxyGroup,
   removeLocalProxyGroup,
   reorderLocalProxyGroups,
-  saveLocalDraft,
+  saveLocalProvider,
   previewLocalConfig,
-  publishLocalConfig,
   exportLocalConfig,
-  refreshLocalSource,
-  removeLocalSource,
   getFilePath,
   readTextFile,
   readImageFileDataURL,
@@ -408,15 +424,17 @@ export const {
   quitWithoutCore,
   // System
   triggerSysProxy,
-  checkTunPermissions,
   grantTunPermissions,
-  manualGrantCorePermition,
   checkAdminPrivileges,
   restartAsAdmin,
   checkMihomoCorePermissions,
+  requestTunPermissions,
   checkHighPrivilegeCore,
   showTunPermissionDialog,
   showErrorDialog,
+  getTunElevationStatus,
+  uninstallTunService,
+  submitSudoPassword,
   openUWPTool,
   setupFirewall,
   getInterfaces,
@@ -448,6 +466,9 @@ export const {
   subStoreFrontendPort,
   subStoreSubs,
   subStoreCollections,
+  shouldUseSubStoreNativeView,
+  showSubStoreView,
+  hideSubStoreView,
   // Theme
   resolveThemes,
   fetchThemes,
@@ -465,6 +486,7 @@ export const {
   triggerMainWindow,
   showFloatingWindow,
   closeFloatingWindow,
+  recreateFloatingWindow,
   showContextMenu,
   setAlwaysOnTop,
   isAlwaysOnTop,

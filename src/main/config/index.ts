@@ -15,6 +15,7 @@ export {
   getProfileStr,
   getProfileImportInfo,
   setProfileStr,
+  saveProfileStr,
   changeCurrentProfile,
   updateProfileItem,
   convertMrsRuleset

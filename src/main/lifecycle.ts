@@ -1,14 +1,17 @@
 import { spawn, exec, execFileSync } from 'child_process'
 import { promisify } from 'util'
 import { stat } from 'fs/promises'
-import { existsSync } from 'fs'
-import { app, powerMonitor } from 'electron'
+import { existsSync, readFileSync } from 'fs'
+import { app, BaseWindow, powerMonitor } from 'electron'
 import { stopCoreForExit, cleanupCoreWatcher } from './core/manager'
 import { stopCoreWatchdog } from './core/watchdog'
 import { primeAdminPrivilegesCache } from './core/admin'
 import { triggerSysProxy, disableSysProxySync } from './sys/sysproxy'
+import { stopSSIDCheck } from './sys/ssid'
 import { closeTrafficUsage } from './traffic/recorder'
-import { exePath } from './utils/dirs'
+import { stopMonitor } from './resolve/trafficMonitor'
+import { appConfigPath, exePath } from './utils/dirs'
+import { parse } from './utils/yaml'
 import { saveMainWindowState } from './window'
 
 export function customRelaunch(): void {
@@ -68,6 +71,24 @@ export function setupPlatformSpecifics(): void {
   }
 }
 
+// app.disableHardwareAcceleration() 只在 ready 之前有效。配置的异步初始化（initBasic、getAppConfig）
+// 有几十次文件操作，等它们结束时 ready 通常已经触发，调用只会抛错，开关不生效。
+// 所以在启动的同步阶段直接读一次配置文件。
+export function applyHardwareAccelerationConfig(): void {
+  let content: string
+  try {
+    content = readFileSync(appConfigPath(), 'utf-8')
+  } catch (e) {
+    // 首次启动还没有配置文件，保持默认（不关闭）
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw e
+  }
+  const config = parse<Partial<IAppConfig>>(content)
+  if (config.disableHardwareAcceleration === true) {
+    app.disableHardwareAcceleration()
+  }
+}
+
 function isWindowsElevatedSync(): boolean | null {
   if (process.platform !== 'win32') return false
   try {
@@ -78,6 +99,8 @@ function isWindowsElevatedSync(): boolean | null {
     return null
   }
 }
+
+let sessionEndWindow: BaseWindow | null = null
 
 export function setupAppLifecycle(): void {
   let sysProxyDisabled = false
@@ -106,13 +129,18 @@ export function setupAppLifecycle(): void {
 
       cleanupCoreWatcher()
       stopCoreWatchdog()
+      stopSSIDCheck()
 
       if (process.platform !== 'darwin') {
         disableSysProxySync()
         sysProxyDisabled = true
       }
 
-      const cleanupTasks: Promise<unknown>[] = [stopCoreForExit(), closeTrafficUsage()]
+      const cleanupTasks: Promise<unknown>[] = [
+        stopCoreForExit(),
+        closeTrafficUsage(),
+        stopMonitor()
+      ]
       if (process.platform === 'darwin') {
         cleanupTasks.push(
           triggerSysProxy(false, { helperTimeout: 750, force: true }).then(() => {
@@ -142,12 +170,36 @@ export function setupAppLifecycle(): void {
 
   // Windows 注销/关机可能先触发窗口 session-end；复用同一清理 Promise，
   // 避免与 powerMonitor.shutdown 重复执行普通、无界的核心和代理清理。
+  const onSessionEnd = async (): Promise<void> => {
+    await cleanupBeforeExit()
+    app.exit()
+  }
+
   app.on('browser-window-created', (_event, window) => {
-    window.on('session-end', async () => {
-      await cleanupBeforeExit()
-      app.exit()
-    })
+    window.on('session-end', onSessionEnd)
   })
+
+  // session-end 只发给窗口，powerMonitor 的 shutdown 在 Windows 上也不会触发。轻量模式销毁主窗口、
+  // 又没开悬浮窗时进程里没有任何窗口，关机后系统代理会一直开着，所以常驻一个隐藏窗口来接收它。
+  // Win7 版使用的 Electron 22 没有 BaseWindow，保持原有行为。
+  if (process.platform === 'win32' && typeof BaseWindow === 'function') {
+    app
+      .whenReady()
+      .then(() => {
+        sessionEndWindow = new BaseWindow({
+          show: false,
+          width: 1,
+          height: 1,
+          frame: false,
+          skipTaskbar: true,
+          focusable: false
+        })
+        sessionEndWindow.on('session-end', onSessionEnd)
+      })
+      .catch(() => {
+        // 创建失败只是少了这层兜底，有窗口时仍由窗口的 session-end 处理
+      })
+  }
 
   app.on('before-quit', async (e) => {
     e.preventDefault()

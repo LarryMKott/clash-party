@@ -46,8 +46,8 @@ import SubStoreIcon from '@renderer/components/base/substore-icon'
 import useSWR from 'swr'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { parse } from 'yaml'
 import { subscribePluginFile, takePendingPluginFile } from '@renderer/utils/plugin-file-open'
+import { findProfileSource } from '../../../shared/profile-source'
 import { DEFAULT_USE_SUB_STORE } from '../../../shared/appConfig'
 
 const Profiles: React.FC = () => {
@@ -56,7 +56,6 @@ const Profiles: React.FC = () => {
     profileConfig,
     reorderProfileItems,
     addProfileItem,
-    updateProfileItem,
     removeProfileItem,
     changeCurrentProfile,
     mutateProfileConfig
@@ -79,46 +78,44 @@ const Profiles: React.FC = () => {
   const [updating, setUpdating] = useState(false)
   const [fileOver, setFileOver] = useState(false)
   const [url, setUrl] = useState('')
+  const [importing, setImporting] = useState(false)
+  const importingRef = useRef(false)
+  const subStoreImportingRef = useRef(false)
+  const addProfileItemRef = useRef(addProfileItem)
   const [, setNow] = useState(new Date())
   const { pluginConfig, mutatePluginConfig } = usePluginConfig()
-  const { data: localConfig } = useSWR('getLocalConfig', getLocalConfig)
-  const localSourceIds = useMemo(
+  const localIds = [
+    ...new Set(items.flatMap((item) => (item.nodeSource ? [item.nodeSource.localProfileId] : [])))
+  ].sort()
+  const { data: localConfigs, mutate: mutateLocalConfigs } = useSWR(
+    localIds.length ? (['profileSourceConfigs', localIds] as const) : null,
+    async ([, ids]) => {
+      const results = await Promise.allSettled(
+        ids.map(async (id) => [id, await getLocalConfig(id)] as const)
+      )
+      return new Map(
+        results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []))
+      )
+    }
+  )
+  useEffect(
     () =>
-      new Set(
-        items
-          .filter((item) => {
-            if (!localConfig) return false
-            const providers = parse(localConfig.draft.modules['proxy-providers'])
-            const proxies = parse(localConfig.draft.modules.proxies)
-            const nodePrefix = `[${item.name}] `
-            const isProviderSource =
-              providers &&
-              typeof providers === 'object' &&
-              !Array.isArray(providers) &&
-              (Object.hasOwn(providers, item.name) ||
-                Object.values(providers).some(
-                  (provider) =>
-                    provider &&
-                    typeof provider === 'object' &&
-                    !Array.isArray(provider) &&
-                    'url' in provider &&
-                    provider.url === item.url
-                ))
-            const isNodeSource =
-              Array.isArray(proxies) &&
-              proxies.some(
-                (proxy) =>
-                  proxy &&
-                  typeof proxy === 'object' &&
-                  !Array.isArray(proxy) &&
-                  typeof proxy.name === 'string' &&
-                  proxy.name.startsWith(nodePrefix)
-              )
-            return Boolean(isProviderSource || isNodeSource)
-          })
-          .map((item) => item.id)
+      window.electron.ipcRenderer.on('localConfigUpdated', () => {
+        void mutateLocalConfigs()
+      }),
+    [mutateLocalConfigs]
+  )
+  const localSources = useMemo(
+    () =>
+      new Map(
+        items.map((item) => {
+          const localConfig = item.nodeSource
+            ? localConfigs?.get(item.nodeSource.localProfileId)
+            : undefined
+          return [item.id, localConfig ? findProfileSource(localConfig, item) : undefined]
+        })
       ),
-    [items, localConfig]
+    [items, localConfigs]
   )
   const [showPluginImport, setShowPluginImport] = useState(false)
   const [pluginDropFile, setPluginDropFile] = useState<File | null>(null)
@@ -193,15 +190,54 @@ const Profiles: React.FC = () => {
     }
     return items
   }, [subs, collections, t])
+  const importSubStoreEntry = async (kind: 'sub' | 'collection', name: string): Promise<void> => {
+    if (subStoreImportingRef.current) return
+    subStoreImportingRef.current = true
+    setSubStoreImporting(true)
+    try {
+      const entry =
+        kind === 'sub'
+          ? subs.find((sub) => sub.name === name)
+          : collections.find((collection) => collection.name === name)
+      const path = kind === 'collection' ? `collection/${name}` : name
+      const item: Partial<IProfileItem> = {
+        name: entry?.displayName || entry?.name || '',
+        substore: !useCustomSubStore,
+        type: 'remote',
+        url: useCustomSubStore
+          ? `${customSubStoreUrl}/download/${path}?target=ClashMeta`
+          : `/download/${path}`,
+        useProxy
+      }
+      await addProfileItem(item)
+    } catch (e) {
+      toast.error(String(e))
+    } finally {
+      subStoreImportingRef.current = false
+      setSubStoreImporting(false)
+    }
+  }
   const handleImport = async (): Promise<void> => {
-    setImportItem({
-      name: '',
-      type: 'remote',
-      url,
-      useProxy
-    })
+    if (importingRef.current) return
+    const trimmedUrl = url.trim()
+    if (!trimmedUrl) return
+    importingRef.current = true
+    setImporting(true)
+    try {
+      const imported = await addProfileItem({
+        name: '',
+        type: 'remote',
+        url: trimmedUrl,
+        useProxy
+      })
+      if (imported) setUrl('')
+    } finally {
+      importingRef.current = false
+      setImporting(false)
+    }
   }
   const pageRef = useRef<HTMLDivElement>(null)
+  addProfileItemRef.current = addProfileItem
 
   const onDragEnd = async (event: DragEndEvent): Promise<void> => {
     const { active, over } = event
@@ -270,8 +306,11 @@ const Profiles: React.FC = () => {
           try {
             const path = window.api.webUtils.getPathForFile(file)
             const content = await readTextFile(path)
-            const item = { name: file.name, type: 'local' as const, file: content }
-            setImportItem(item)
+            await addProfileItemRef.current({
+              name: file.name,
+              type: 'local',
+              file: content
+            })
           } catch (e) {
             toast.error(String(e))
           }
@@ -373,10 +412,6 @@ const Profiles: React.FC = () => {
         <EditInfoModal
           mode="import"
           item={importItem as IProfileItem}
-          addProfileItem={addProfileItem}
-          onImported={() => {
-            setUrl('')
-          }}
           onClose={() => {
             setImportItem(null)
           }}
@@ -420,7 +455,13 @@ const Profiles: React.FC = () => {
               }
             />
 
-            <Button size="sm" color="primary" isDisabled={isUrlEmpty} onPress={handleImport}>
+            <Button
+              size="sm"
+              color="primary"
+              isDisabled={isUrlEmpty}
+              isLoading={importing}
+              onPress={handleImport}
+            >
               {t('profiles.import')}
             </Button>
             {useSubStore && (
@@ -445,51 +486,13 @@ const Profiles: React.FC = () => {
                 <DropdownMenu
                   className="max-h-[calc(100vh-200px)] overflow-y-auto"
                   onAction={async (key) => {
-                    if (key === 'open-substore') {
+                    const action = key.toString()
+                    if (action === 'open-substore') {
                       navigate('/substore')
-                    } else if (key.toString().startsWith('sub-')) {
-                      setSubStoreImporting(true)
-                      try {
-                        const sub = subs.find(
-                          (sub) => sub.name === key.toString().replace('sub-', '')
-                        )
-                        const item: Partial<IProfileItem> = {
-                          name: sub?.displayName || sub?.name || '',
-                          substore: !useCustomSubStore,
-                          type: 'remote',
-                          url: useCustomSubStore
-                            ? `${customSubStoreUrl}/download/${key.toString().replace('sub-', '')}?target=ClashMeta`
-                            : `/download/${key.toString().replace('sub-', '')}`,
-                          useProxy
-                        }
-                        setImportItem(item)
-                      } catch (e) {
-                        toast.error(String(e))
-                      } finally {
-                        setSubStoreImporting(false)
-                      }
-                    } else if (key.toString().startsWith('collection-')) {
-                      setSubStoreImporting(true)
-                      try {
-                        const collection = collections.find(
-                          (collection) =>
-                            collection.name === key.toString().replace('collection-', '')
-                        )
-                        const item: Partial<IProfileItem> = {
-                          name: collection?.displayName || collection?.name || '',
-                          type: 'remote',
-                          substore: !useCustomSubStore,
-                          url: useCustomSubStore
-                            ? `${customSubStoreUrl}/download/collection/${key.toString().replace('collection-', '')}?target=ClashMeta`
-                            : `/download/collection/${key.toString().replace('collection-', '')}`,
-                          useProxy
-                        }
-                        setImportItem(item)
-                      } catch (e) {
-                        toast.error(String(e))
-                      } finally {
-                        setSubStoreImporting(false)
-                      }
+                    } else if (action.startsWith('sub-')) {
+                      await importSubStoreEntry('sub', action.replace('sub-', ''))
+                    } else if (action.startsWith('collection-')) {
+                      await importSubStoreEntry('collection', action.replace('collection-', ''))
                     }
                   }}
                 >
@@ -519,8 +522,11 @@ const Profiles: React.FC = () => {
                       if (files?.length) {
                         const content = await readTextFile(files[0])
                         const fileName = files[0].split('/').pop()?.split('\\').pop()
-                        const item = { name: fileName, type: 'local' as const, file: content }
-                        setImportItem(item)
+                        await addProfileItem({
+                          name: fileName,
+                          type: 'local',
+                          file: content
+                        })
                       }
                     } catch (e) {
                       toast.error(String(e))
@@ -586,20 +592,15 @@ const Profiles: React.FC = () => {
             {sortedItems.map((item) => (
               <ProfileItem
                 key={item.id}
-                isCurrent={item.id === current && !localSourceIds.has(item.id)}
-                isSource={localSourceIds.has(item.id)}
+                isCurrent={item.id === current}
+                source={localSources.get(item.id)}
                 addProfileItem={addProfileItem}
                 removeProfileItem={removeProfileItem}
                 mutateProfileConfig={mutateProfileConfig}
-                updateProfileItem={updateProfileItem}
                 info={item}
-                onPress={
-                  localSourceIds.has(item.id)
-                    ? undefined
-                    : async () => {
-                        await changeCurrentProfile(item.id)
-                      }
-                }
+                onPress={async () => {
+                  await changeCurrentProfile(item.id)
+                }}
               />
             ))}
           </SortableContext>

@@ -13,12 +13,19 @@ import {
   checkAdminRestartForTun,
   checkHighPrivilegeCore,
   restartAsAdmin,
+  waitForAdminRestartSource,
   initAdminStatus,
   checkAdminPrivileges,
   initCoreWatcher
 } from './core/manager'
 import { createTray } from './resolve/tray'
-import { init, initBasic, safeShowErrorBox, startSubStoreServices } from './utils/init'
+import {
+  init,
+  initBasic,
+  safeShowErrorBox,
+  showErrorBoxAsync,
+  startSubStoreServices
+} from './utils/init'
 import { appendPreflightHint } from './core/preflight'
 import { showNotification } from './utils/notification'
 import { initShortcut } from './resolve/shortcut'
@@ -40,6 +47,7 @@ import {
 import { findDeepLink, handleDeepLink } from './deeplink'
 import { findPluginFile, readPluginFile } from './resolve/plugin/file'
 import {
+  applyHardwareAccelerationConfig,
   fixUserDataPermissions,
   setupPlatformSpecifics,
   setupAppLifecycle,
@@ -47,6 +55,7 @@ import {
 } from './lifecycle'
 import { configureAppPaths } from './utils/dirs'
 import { setTrafficUsageEnabled } from './traffic/recorder'
+import { stopMcpServer, syncMcpServer } from './mcp'
 
 async function getWindowsPowerShellMajorVersion(): Promise<number | null> {
   // 仅 PS 3.0+ 写入 \3\ 键（\1\ 键恒为 2.0，不可用）。
@@ -92,11 +101,18 @@ async function ensureSupportedWindowsPowerShell(): Promise<boolean> {
 }
 
 configureAppPaths()
-subscribeAppConfig((config) => setTrafficUsageEnabled(config.enableTrafficLogger === true))
-
 const mainLogger = createLogger('Main')
+subscribeAppConfig((config) => {
+  setTrafficUsageEnabled(config.enableTrafficLogger === true)
+  if (app.isReady()) {
+    void syncMcpServer(config).catch((error) => mainLogger.warn('Failed to sync MCP server', error))
+  }
+})
 
 export { mainWindow, showMainWindow, triggerMainWindow, closeMainWindow }
+
+// 管理员重启的新实例要等旧实例退出后才能拿到单实例锁
+waitForAdminRestartSource()
 
 const gotTheLock = app.requestSingleInstanceLock()
 if (!gotTheLock) {
@@ -108,25 +124,17 @@ async function initApp(): Promise<void> {
 }
 
 initApp().catch((e) => {
-  safeShowErrorBox('common.error.initFailed', `${e}`)
+  showErrorBoxAsync('common.error.initFailed', `${e}`)
   app.quit()
 })
 
 setupPlatformSpecifics()
 
-async function initHardwareAcceleration(): Promise<void> {
-  try {
-    await initBasic()
-    const { disableHardwareAcceleration = false } = await getAppConfig()
-    if (disableHardwareAcceleration) {
-      app.disableHardwareAcceleration()
-    }
-  } catch (e) {
-    mainLogger.warn('Failed to read hardware acceleration config', e)
-  }
+try {
+  applyHardwareAccelerationConfig()
+} catch (e) {
+  mainLogger.warn('Failed to read hardware acceleration config', e)
 }
-
-initHardwareAcceleration()
 setupAppLifecycle()
 
 type LaunchTarget = { type: 'deep-link' | 'plugin-file'; value: string }
@@ -153,6 +161,7 @@ function queueLaunchTarget(target: LaunchTarget): void {
       }
 
       try {
+        showMainWindow()
         await createWindow()
         const window = mainWindow
         if (!window || window.isDestroyed()) throw new Error('Main window is unavailable')
@@ -160,15 +169,15 @@ function queueLaunchTarget(target: LaunchTarget): void {
           window.webContents.isLoadingMainFrame() || window.webContents.getURL() === ''
             ? new Promise<void>((resolve) => window.webContents.once('did-finish-load', resolve))
             : Promise.resolve()
-        showMainWindow()
         const payload = await readPluginFile(target.value)
         await rendererReady
+        if (window.isDestroyed()) throw new Error('Main window is unavailable')
         window.webContents.send('openPluginFile', payload)
       } catch (e) {
-        safeShowErrorBox('plugins.previewFailed', `${e}`)
+        showErrorBoxAsync('plugins.previewFailed', `${e}`)
       }
     })
-    .catch((e) => safeShowErrorBox('common.error.default', `${e}`))
+    .catch((e) => showErrorBoxAsync('common.error.default', `${e}`))
 }
 
 interface RendererFirstContentWaiter {
@@ -242,7 +251,7 @@ const initPromise = (async () => {
       await initI18n({ lng: cfg.language })
       return cfg
     } catch (e) {
-      safeShowErrorBox('common.error.initFailed', `${e}`)
+      showErrorBoxAsync('common.error.initFailed', `${e}`)
       app.quit()
       throw e
     }
@@ -271,7 +280,7 @@ async function ensureNoHighPrivilegeCore(isAdmin: boolean): Promise<boolean> {
         await restartAsAdmin(false)
         app.exit(0)
       } catch (error) {
-        safeShowErrorBox('common.error.adminRequired', `${error}`)
+        showErrorBoxAsync('common.error.adminRequired', `${error}`)
         app.exit(1)
       }
     } else {
@@ -310,6 +319,12 @@ app
     })
 
     registerIpcMainHandlers()
+    void syncMcpServer(appConfig).catch((error) =>
+      mainLogger.warn('Failed to start MCP server', error)
+    )
+    app.once('will-quit', () => {
+      void stopMcpServer()
+    })
 
     try {
       await createWindow()
@@ -334,7 +349,6 @@ app
         mainLogger.error('Failed to initialize background services', error)
       })
 
-    let coreStarted = false
     const coreStartPromise = (async (): Promise<void> => {
       if (!(await startupSafetyPromise)) {
         completeCoreInitialization(false)
@@ -344,8 +358,9 @@ app
       try {
         initCoreWatcher()
         const startPromises = await startCoreForStartup()
-        if (startPromises.length > 0) {
-          startPromises[0].then(async () => {
+        void Promise.allSettled(startPromises)
+          .then(async () => {
+            mainWindow?.webContents.send('core-started')
             await Promise.allSettled([
               initProfileUpdater().catch((e) =>
                 mainLogger.warn('Failed to init profile updater', e)
@@ -360,8 +375,7 @@ app
               )
             ])
           })
-        }
-        coreStarted = true
+          .catch((e) => mainLogger.warn('Failed post-core startup tasks', e))
       } catch (e) {
         mainLogger.error('Core startup failed', e)
         // 把体检结论附在错误后面，让用户能区分端口占用、配置损坏等常见原因；
@@ -437,16 +451,12 @@ app
     void runtimeInitPromise
     await Promise.all([coreStartPromise, monitorPromise])
 
-    if (coreStarted) {
-      mainWindow?.webContents.send('core-started')
-    }
-
     app.on('activate', () => {
       showMainWindow()
     })
   })
   .catch((error) => {
     mainLogger.error('Application startup failed', error)
-    safeShowErrorBox('common.error.initFailed', `${error}`)
+    showErrorBoxAsync('common.error.initFailed', `${error}`)
     app.quit()
   })

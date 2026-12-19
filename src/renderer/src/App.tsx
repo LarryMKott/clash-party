@@ -25,6 +25,7 @@ import AmbientLight from './components/ambient-light'
 import MilestoneCelebration from './components/milestone-celebration'
 import { fireConfetti } from './utils/confetti'
 import IgnitionOverlay, { shouldPlayIgnition } from './components/ignition-overlay'
+import SudoPasswordModal from './components/base/sudo-password-modal'
 import { getSiderCardByPath } from './utils/sider'
 import { markInitialContentPartReady } from './utils/startup'
 
@@ -396,6 +397,7 @@ const App: React.FC = () => {
       <AnimatePresence>
         {ignition && <IgnitionOverlay onDone={() => setIgnition(false)} />}
       </AnimatePresence>
+      {platform === 'linux' && <SudoPasswordModal />}
     </div>
   )
 }
