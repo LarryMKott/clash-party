@@ -6,6 +6,13 @@ export const DEFAULT_USE_NAMESERVER_POLICY = false
 
 export const DEFAULT_NAMESERVER_POLICY: IAppConfig['nameserverPolicy'] = {}
 
+export const DEFAULT_LOCAL_DNS: ILocalDnsConfig = {
+  enabled: false,
+  servers: [],
+  domains: [],
+  addToFakeIpFilter: true
+}
+
 export const DEFAULT_ENABLE_TRAFFIC_LOGGER = true
 
 export const DEFAULT_USE_SUB_STORE = true

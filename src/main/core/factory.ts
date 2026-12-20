@@ -28,6 +28,7 @@ import { DEFAULT_CONTROL_DNS, DEFAULT_CONTROL_SNIFF } from '../../shared/appConf
 import { atomicWriteFile } from '../utils/safeFile'
 import { normalizeCoreLogLevel } from './coreLog'
 import { evaluateDnsOverrideGuard, type DnsOverrideGuardResult } from './dnsOverrideGuard'
+import { applyLocalDnsConfig } from './localDns'
 
 const factoryLogger = createLogger('Factory')
 const SMART_OVERRIDE_ID = 'smart-core-override'
@@ -218,7 +219,8 @@ async function generateProfileUnlocked(
     controlDns: controlDnsSetting = DEFAULT_CONTROL_DNS,
     disableDnsOverrideGuard = false,
     controlSniff = DEFAULT_CONTROL_SNIFF,
-    useNameserverPolicy
+    useNameserverPolicy,
+    localDns
   } = appConfig
   // DNS 保护先于覆写和脚本处理，开关在内核应用成功后同步。
   const dnsGuard = evaluateDnsOverrideGuard(
@@ -266,6 +268,12 @@ async function generateProfileUnlocked(
       profile.tun['route-exclude-address']
     )
     if (routeExcludeAddress) profile.tun['route-exclude-address'] = routeExcludeAddress
+  }
+  // 本地 DNS 是用户显式选择，独立于 DNS 覆写开关生效；在订阅/覆写合并完成后注入。
+  // 放在 dns-hijack 清理之前，确保启用本地 DNS 时劫持不会被清空。
+  const localDnsApplied = await applyLocalDnsConfig(profile, localDns)
+  if (localDnsApplied) {
+    factoryLogger.info('Applied local DNS servers', localDnsApplied.servers)
   }
   // 关闭 DNS 覆写时，如果最终配置没有启用的 DNS 配置，清空 dns-hijack 避免请求被劫持但无法处理
   if (!controlDns && profile.tun && !profile.dns?.enable) {

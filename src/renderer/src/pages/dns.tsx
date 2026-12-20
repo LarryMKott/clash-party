@@ -11,6 +11,7 @@ import React, { Key, ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   DEFAULT_CONTROL_DNS,
+  DEFAULT_LOCAL_DNS,
   DEFAULT_MIHOMO_DNS_CONFIG,
   DEFAULT_USE_NAMESERVER_POLICY
 } from '../../../shared/appConfig'
@@ -23,7 +24,8 @@ const DNS: React.FC = () => {
     nameserverPolicy,
     useNameserverPolicy = DEFAULT_USE_NAMESERVER_POLICY,
     controlDns = DEFAULT_CONTROL_DNS,
-    disableDnsOverrideGuard = false
+    disableDnsOverrideGuard = false,
+    localDns = DEFAULT_LOCAL_DNS
   } = appConfig || {}
   const { dns, hosts } = controledMihomoConfig || {}
   const {
@@ -77,7 +79,11 @@ const DNS: React.FC = () => {
       domain,
       value
     })),
-    hosts: Object.entries(hosts || {}).map(([domain, value]) => ({ domain, value }))
+    hosts: Object.entries(hosts || {}).map(([domain, value]) => ({ domain, value })),
+    localDnsEnabled: localDns.enabled ?? DEFAULT_LOCAL_DNS.enabled,
+    localDnsServers: localDns.servers ?? DEFAULT_LOCAL_DNS.servers,
+    localDnsDomains: localDns.domains ?? DEFAULT_LOCAL_DNS.domains,
+    localDnsAddToFakeIpFilter: localDns.addToFakeIpFilter ?? DEFAULT_LOCAL_DNS.addToFakeIpFilter
   })
 
   const setValues = (v: typeof values): void => {
@@ -160,14 +166,20 @@ const DNS: React.FC = () => {
     try {
       await patchAppConfig({
         nameserverPolicy: nextNameserverPolicy,
-        useNameserverPolicy: values.useNameserverPolicy
+        useNameserverPolicy: values.useNameserverPolicy,
+        localDns: {
+          enabled: values.localDnsEnabled,
+          servers: values.localDnsServers.map((server) => server.trim()).filter(Boolean),
+          domains: values.localDnsDomains.map((domain) => domain.trim()).filter(Boolean),
+          addToFakeIpFilter: values.localDnsAddToFakeIpFilter
+        }
       })
       setChanged(false)
       await patchControledMihomoConfig({
         ...patch,
         dns: patch.dns ? { ...patch.dns, 'nameserver-policy': nextNameserverPolicy } : patch.dns
       })
-      if (controlDns) {
+      if (controlDns || localDns?.enabled || values.localDnsEnabled) {
         await mihomoHotReloadConfig()
       }
     } catch (e) {
@@ -467,6 +479,33 @@ const DNS: React.FC = () => {
           <h3>{t('dns.fallback')}</h3>
           {renderListInputs('fallback', t('dns.fallbackPlaceholder'))}
         </div>
+      </SettingCard>
+      <SettingCard title={t('dns.localDns.title')}>
+        <SettingItem title={t('dns.localDns.enable')} divider>
+          <Switch
+            size="sm"
+            isSelected={values.localDnsEnabled}
+            onValueChange={(v) => setValues({ ...values, localDnsEnabled: v })}
+          />
+        </SettingItem>
+        <p className="text-tiny text-default-500">{t('dns.localDns.hint')}</p>
+        <div className="flex flex-col items-stretch">
+          <h3>{t('dns.localDns.servers')}</h3>
+          {renderListInputs('localDnsServers', t('dns.localDns.serverPlaceholder'))}
+        </div>
+        <Divider className="my-2" />
+        <div className="flex flex-col items-stretch">
+          <h3>{t('dns.localDns.domains')}</h3>
+          {renderListInputs('localDnsDomains', t('dns.localDns.domainPlaceholder'))}
+        </div>
+        <Divider className="my-2" />
+        <SettingItem title={t('dns.localDns.addToFakeIpFilter')}>
+          <Switch
+            size="sm"
+            isSelected={values.localDnsAddToFakeIpFilter}
+            onValueChange={(v) => setValues({ ...values, localDnsAddToFakeIpFilter: v })}
+          />
+        </SettingItem>
       </SettingCard>
       <SettingCard title={t('dns.fallbackFilter.title')}>
         <SettingItem title={t('dns.fallbackFilter.geoip')} divider>

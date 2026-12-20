@@ -282,6 +282,15 @@ interface ISmartModelStatus {
   modified?: number
 }
 
+// 局域网内已有 DNS 服务器：由本应用在生成内核配置时注入，不直接写入受控配置。
+// servers 支持纯 IP、IP:port、域名、域名:port（IPv6 字面量需带方括号再跟端口）。
+interface ILocalDnsConfig {
+  enabled: boolean
+  servers: string[]
+  domains: string[]
+  addToFakeIpFilter: boolean
+}
+
 interface IAppConfig {
   mcpEnabled?: boolean
   mcpAllowWrites?: boolean
@@ -396,6 +405,7 @@ interface IAppConfig {
   encryptedPassword?: number[]
   controlDns?: boolean
   disableDnsOverrideGuard?: boolean
+  localDns?: ILocalDnsConfig
   controlSniff?: boolean
   useDockIcon?: boolean
   showTraffic?: boolean
