@@ -9,11 +9,14 @@ import ConfigLint from '../base/config-lint'
 interface Props {
   id: string
   language: 'javascript' | 'yaml'
+  // Whether the running config uses this override (global, or listed by the current profile)
+  inUse: boolean
   onClose: () => void
 }
 const EditFileModal: React.FC<Props> = (props) => {
-  const { id, language, onClose } = props
+  const { id, language, inUse, onClose } = props
   const [currData, setCurrData] = useState('')
+  const [saving, setSaving] = useState(false)
   const { t } = useTranslation()
 
   useEffect(() => {
@@ -57,13 +60,19 @@ const EditFileModal: React.FC<Props> = (props) => {
           <Button
             size="sm"
             color="primary"
+            isLoading={saving}
             onPress={async () => {
+              setSaving(true)
               try {
                 await setOverride(id, language === 'javascript' ? 'js' : 'yaml', currData)
-                await mihomoHotReloadConfig()
+                // A hot reload can take several seconds; it only matters when the running
+                // config uses this override (#2366).
+                if (inUse) await mihomoHotReloadConfig()
                 onClose()
               } catch (e) {
                 toast.error(String(e))
+              } finally {
+                setSaving(false)
               }
             }}
           >

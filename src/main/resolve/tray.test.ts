@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { writeClipboardText } from '../utils/clipboard'
 import {
   closeTrayIcon,
+  copyEnv,
   createTray,
   showTrayIcon,
   updateTrayIcon,
@@ -252,5 +254,55 @@ describe('Linux tray initialization and icon deduplication', () => {
     expect(instance.setImage).toHaveBeenLastCalledWith(
       expect.objectContaining({ label: 'icon_blue.png@16', height: 16 })
     )
+  })
+})
+
+describe('copy env with the mixed port turned off (#1572)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.getAppConfig.mockResolvedValue({ sysProxy: { enable: false } })
+  })
+
+  it('uses the mixed port while it is on', async () => {
+    mocks.getControledMihomoConfig.mockResolvedValue({ 'mixed-port': 7890, port: 7892 })
+    await copyEnv('bash')
+    expect(writeClipboardText).toHaveBeenCalledWith(
+      'export https_proxy=http://127.0.0.1:7890 http_proxy=http://127.0.0.1:7890 all_proxy=http://127.0.0.1:7890'
+    )
+  })
+
+  it('uses the HTTP port instead of port 0', async () => {
+    mocks.getControledMihomoConfig.mockResolvedValue({
+      'mixed-port': 0,
+      'socks-port': 7891,
+      port: 7892
+    })
+    await copyEnv('bash')
+    expect(writeClipboardText).toHaveBeenCalledWith(
+      'export https_proxy=http://127.0.0.1:7892 http_proxy=http://127.0.0.1:7892 all_proxy=http://127.0.0.1:7892'
+    )
+  })
+
+  it('falls back to a socks5 URL when only the SOCKS port is on', async () => {
+    mocks.getControledMihomoConfig.mockResolvedValue({
+      'mixed-port': 0,
+      'socks-port': 7891,
+      port: 0
+    })
+    await copyEnv('powershell')
+    expect(writeClipboardText).toHaveBeenCalledWith(
+      '$env:HTTP_PROXY="socks5://127.0.0.1:7891"; $env:HTTPS_PROXY="socks5://127.0.0.1:7891"'
+    )
+  })
+
+  it('throws without writing the clipboard when no proxy port is enabled', async () => {
+    mocks.getControledMihomoConfig.mockResolvedValue({
+      'mixed-port': 0,
+      'socks-port': 0,
+      port: 0
+    })
+
+    await expect(copyEnv('bash')).rejects.toThrow('sysproxy.error.noProxyPort')
+    expect(writeClipboardText).not.toHaveBeenCalled()
   })
 })

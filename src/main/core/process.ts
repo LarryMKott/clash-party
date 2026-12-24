@@ -12,6 +12,8 @@ const execFilePromise = promisify(execFile)
 // 常量
 const CORE_READY_MAX_RETRIES = 30
 const CORE_READY_RETRY_INTERVAL_MS = 100
+// 开机/繁忙机器枚举进程可能超 3 秒，超时会漏掉提权内核（#2322）
+export const WINDOWS_PROCESS_SCAN_TIMEOUT = 10000
 const windowsCoreExecutables = [
   'mihomo.exe',
   'mihomo-alpha.exe',
@@ -29,19 +31,25 @@ export async function cleanupSocketFile(): Promise<void> {
 
 // thorough=true 走 PowerShell 慢路径，仅在外部控制器监听冲突时使用
 export async function cleanupWindowsNamedPipes(thorough = false): Promise<void> {
+  let pending: number[] = []
   try {
     const pids = await findWindowsCorePids(thorough ? 5000 : 1500)
     if (pids.length === 0) return
 
     managerLogger.info(`Found potential pipe-blocking core processes: ${pids.join(',')}`)
-    for (const pid of pids) {
-      await terminateProcess(pid)
-    }
-
-    // 给进程留出退出窗口，避免 pipe 占用导致后续启动失败
-    await new Promise((resolve) => setTimeout(resolve, thorough ? 1000 : 200))
+    pending = pids.filter(terminateProcess)
   } catch (error) {
     managerLogger.warn('Windows named pipe cleanup failed:', error)
+  }
+
+  const deadline = Date.now() + 3000
+  while (pending.length) {
+    pending = pending.filter(isPidAlive)
+    if (!pending.length) return
+    if (Date.now() >= deadline) {
+      throw new Error(`Core processes still running after termination: ${pending.join(',')}`)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50))
   }
 }
 
@@ -125,15 +133,17 @@ async function findWindowsCorePids(timeout: number): Promise<number[]> {
   return pids
 }
 
-async function terminateProcess(pid: number): Promise<void> {
+function terminateProcess(pid: number): boolean {
   try {
     process.kill(pid, 0)
     process.kill(pid, 'SIGTERM')
-    managerLogger.info(`Terminated process ${pid} to free pipe`)
+    managerLogger.info(`Sent SIGTERM to process ${pid} to free pipe`)
+    return true
   } catch (error: unknown) {
     if ((error as { code?: string })?.code !== 'ESRCH') {
       managerLogger.warn(`Failed to terminate process ${pid}:`, error)
     }
+    return false
   }
 }
 
@@ -292,6 +302,6 @@ export async function isInaccessibleCoreProcess(pid: number): Promise<boolean> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EPERM') return false
   }
-  // 只在 EPERM 时才会走到这里；任务列表在繁忙的机器上可能超过 3 秒，超时就会漏判
-  return processNameMatches(pid, windowsCoreExecutables, 5000)
+  // 只在 EPERM 时才会走到这里；与全量进程扫描共用超时，避免繁忙机器漏判
+  return processNameMatches(pid, windowsCoreExecutables, WINDOWS_PROCESS_SCAN_TIMEOUT)
 }

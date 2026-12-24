@@ -2,7 +2,7 @@ import { access, mkdtemp, readFile, rm, unlink } from 'fs/promises'
 import { constants, existsSync } from 'fs'
 import { execFile } from 'child_process'
 import { isAbsolute, join, relative, resolve } from 'path'
-import { promisify } from 'util'
+import { isDeepStrictEqual, promisify } from 'util'
 import { randomBytes } from 'crypto'
 import { Agent, globalAgent } from 'https'
 import { createSecureContext } from 'tls'
@@ -13,8 +13,8 @@ import axios, { AxiosResponse } from 'axios'
 import { parse, stringify } from '../utils/yaml'
 import { defaultProfile } from '../utils/template'
 import { decryptAgeContent } from '../utils/age'
-import { DEFAULT_MIHOMO_PORTS } from '../../shared/appConfig'
 import { subStorePort } from '../resolve/server'
+import { localProxyPorts } from '../utils/localProxyPorts'
 import { mihomoCloseAllConnections, mihomoHotReloadConfig } from '../core/mihomoApi'
 import { checkProfileConfig, restartCore, type CheckProfileOptions } from '../core/manager'
 import { generateProfile, globalOverrideIdsNow } from '../core/factory'
@@ -325,24 +325,48 @@ async function recordProfileUpdateFailure(id: string, name: string, error: unkno
   }
 }
 
+// Settings saved while a refresh was downloading (a new name, an Age key...) must survive
+// the refresh writing its result back (#2365). `before` is the entry the refresh started
+// from; any field that differs from it in `latest` was changed meanwhile and is kept.
+function keepSettingsSavedDuringRefresh(
+  refreshed: IProfileItem,
+  before: IProfileItem,
+  latest: IProfileItem
+): IProfileItem {
+  const merged: Record<string, unknown> = { ...refreshed }
+  const beforeFields = before as unknown as Record<string, unknown>
+  const latestFields = latest as unknown as Record<string, unknown>
+  for (const key of new Set([...Object.keys(beforeFields), ...Object.keys(latestFields)])) {
+    if (isDeepStrictEqual(latestFields[key], beforeFields[key])) continue
+    if (latestFields[key] === undefined) delete merged[key]
+    else merged[key] = latestFields[key]
+  }
+  return merged as unknown as IProfileItem
+}
+
 export async function addProfileItem(
-  item: Partial<IProfileItem>,
+  requested: Partial<IProfileItem>,
   sourceOptions?: LocalSubscriptionOptions
 ): Promise<IProfileItem> {
   try {
-    return await addProfileItemInner(item, sourceOptions)
+    return await addProfileItemInner(requested, sourceOptions)
   } catch (error) {
     // 新建订阅时还没有 id，只有「更新已有订阅」才需要留痕
-    if (item.id) await recordProfileUpdateFailure(item.id, item.name || item.id, error)
+    if (requested.id)
+      await recordProfileUpdateFailure(requested.id, requested.name || requested.id, error)
     throw error
   }
 }
 
 async function addProfileItemInner(
-  item: Partial<IProfileItem>,
+  requested: Partial<IProfileItem>,
   sourceOptions?: LocalSubscriptionOptions
 ): Promise<IProfileItem> {
-  const previous = item.id ? await getProfileItem(item.id) : undefined
+  const previous = requested.id ? await getProfileItem(requested.id) : undefined
+  // An existing id means a refresh. Callers may hold a copy read long before: the startup
+  // updater and "update all" read every profile once and then download them one by one.
+  // The saved entry has the user's current settings, such as the Age key (#2365).
+  const item: Partial<IProfileItem> = previous ? { ...requested, ...previous } : requested
   const sourceProfile = sourceOptions !== undefined || Boolean(previous?.nodeSource)
   const previousContent =
     sourceProfile && previous && existsSync(profilePath(previous.id))
@@ -363,19 +387,10 @@ async function addProfileItemInner(
   await updateProfileConfig((config) => {
     const existingIndex = config.items.findIndex((i) => i.id === newItem.id)
     if (existingIndex !== -1) {
-      // 抓取流程只通过响应头改写 name/home/interval，且 extra/updated 恒为新值；
-      // 其余字段一律以磁盘最新值为准。name/home/interval 与触发时快照不同
-      // 即为响应头驱动的新值，否则保留磁盘值，避免快照覆盖抓取期间的并发编辑（#1397）
+      // 刷新期间用户保存的设置（名称、Age key 等）不能被下载结果覆盖（#2365 / #1397）；
+      // 刷新成功即清除上次失败留痕，包括下载期间并发写入的失败记录。
       const fresh = config.items[existingIndex]
-      const merged: IProfileItem = {
-        ...fresh,
-        updated: newItem.updated,
-        extra: newItem.extra,
-        name: newItem.name !== item.name ? newItem.name : fresh.name,
-        home: newItem.home !== item.home ? newItem.home : fresh.home,
-        interval: newItem.interval !== item.interval ? newItem.interval : fresh.interval
-      }
-      // 刷新成功即清除上次失败留痕
+      const merged = previous ? keepSettingsSavedDuringRefresh(newItem, previous, fresh) : newItem
       delete merged.lastUpdateError
       delete merged.lastUpdateErrorAt
       config.items[existingIndex] = merged
@@ -407,6 +422,10 @@ async function addProfileItemInner(
       throw error
     }
     const saved = (await getProfileItem(newItem.id)) ?? newItem
+    const localProfileId = saved.nodeSource ? saved.nodeSource.localProfileId : undefined
+    if (localProfileId && !(await getProfileConfig()).current) {
+      await changeCurrentProfile(localProfileId)
+    }
     await addProfileUpdater(saved)
     return saved
   }
@@ -774,8 +793,7 @@ export async function createProfile(
 
   const promise = (async (): Promise<IProfileItem> => {
     const { userAgent, subscriptionTimeout = 30000, yamlMaxAliasCount } = await getAppConfig()
-    const { 'mixed-port': mixedPort = DEFAULT_MIHOMO_PORTS.mixed } =
-      await getControledMihomoConfig()
+    const mixedPort = localProxyPorts(await getControledMihomoConfig()).http ?? 0
     const userItemTimeoutMs =
       typeof newItem.updateTimeout === 'number' && newItem.updateTimeout > 0
         ? newItem.updateTimeout * 1000
@@ -823,8 +841,12 @@ export async function createProfile(
 
     const { data, headers } = result
 
-    if (headers['content-disposition'] && newItem.name === 'Remote File') {
-      newItem.name = parseFilename(headers['content-disposition'])
+    if (newItem.name === 'Remote File') {
+      const parsedName = headers['content-disposition']
+        ? parseFilename(headers['content-disposition'])
+        : 'Remote File'
+      if (parsedName !== 'Remote File') newItem.name = parsedName
+      else newItem.name = profileNameFromUrl(profileUrl) || newItem.name
     }
     if (isHttpUrl(headers['profile-web-page-url'])) {
       newItem.home = headers['profile-web-page-url']
@@ -880,9 +902,9 @@ export async function getProfileImportInfo(
   } catch {
     // The metadata probe can run before the core configuration is ready.
   }
-  let mixedPort: number = DEFAULT_MIHOMO_PORTS.mixed
+  let mixedPort = 0
   try {
-    mixedPort = (await getControledMihomoConfig())['mixed-port'] ?? mixedPort
+    mixedPort = localProxyPorts(await getControledMihomoConfig()).http ?? 0
   } catch {
     // Fall back to a direct request when the controlled config is unavailable.
   }
@@ -951,13 +973,7 @@ export async function getProfileImportInfo(
   }
   let responseHeaders =
     response.status >= 200 && response.status < 300 ? normalizeAxiosHeaders(response.headers) : {}
-  const metadataHeaders = [
-    'content-disposition',
-    'profile-web-page-url',
-    'profile-update-interval',
-    'subscription-userinfo'
-  ]
-  if (!metadataHeaders.some((name) => responseHeaders[name])) {
+  if (!responseHeaders['content-disposition']) {
     try {
       const fallback = await axios.get(requestUrl, {
         httpsAgent: subscriptionAgent,
@@ -967,7 +983,9 @@ export async function getProfileImportInfo(
         responseType: 'stream',
         validateStatus: () => true
       })
-      responseHeaders = normalizeAxiosHeaders(fallback.headers)
+      if (fallback.status >= 200 && fallback.status < 300) {
+        responseHeaders = { ...responseHeaders, ...normalizeAxiosHeaders(fallback.headers) }
+      }
       const stream = fallback.data as { destroy?: () => void }
       stream?.destroy?.()
     } catch {

@@ -19,6 +19,7 @@ import {
   initCoreWatcher
 } from './core/manager'
 import { createTray } from './resolve/tray'
+import { watchMenuBarAppearance } from './resolve/menuBarAppearance'
 import {
   init,
   initBasic,
@@ -443,6 +444,7 @@ app
       )
     }
 
+    watchMenuBarAppearance()
     if (!disableTray) {
       uiTasks.push(createTray())
     }

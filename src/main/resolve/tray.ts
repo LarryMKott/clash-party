@@ -2,7 +2,16 @@ import { execFileSync } from 'child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { extname, join } from 'path'
-import { app, ipcMain, Menu, nativeImage, shell, systemPreferences, Tray } from 'electron'
+import {
+  app,
+  ipcMain,
+  Menu,
+  nativeImage,
+  Notification,
+  shell,
+  systemPreferences,
+  Tray
+} from 'electron'
 import { t } from 'i18next'
 import {
   changeCurrentProfile,
@@ -12,7 +21,7 @@ import {
   patchAppConfig,
   patchControledMihomoConfig
 } from '../config'
-import { DEFAULT_DELAY_TEST_CONCURRENCY, DEFAULT_MIHOMO_PORTS } from '../../shared/appConfig'
+import { DEFAULT_DELAY_TEST_CONCURRENCY } from '../../shared/appConfig'
 import icoIcon from '../../../resources/icon.ico?asset'
 import icoIconBlue from '../../../resources/icon_blue.ico?asset'
 import icoIconRed from '../../../resources/icon_red.ico?asset'
@@ -42,6 +51,7 @@ import {
   restartAsAdmin
 } from '../core/manager'
 import { trayLogger } from '../utils/logger'
+import { localProxyPorts } from '../utils/localProxyPorts'
 import { writeClipboardText } from '../utils/clipboard'
 import { mapWithConcurrency } from '../utils/concurrency'
 import { floatingWindow, triggerFloatingWindow } from './floatingWindow'
@@ -393,7 +403,7 @@ export const buildContextMenu = async (): Promise<Menu> => {
               label: type,
               type: 'normal',
               click: async (): Promise<void> => {
-                await copyEnv(type)
+                await copyEnvOrNotify(type)
               }
             }
           })
@@ -403,7 +413,7 @@ export const buildContextMenu = async (): Promise<Menu> => {
           label: t('tray.copyEnv'),
           type: 'normal',
           click: async (): Promise<void> => {
-            await copyEnv(envType[0])
+            await copyEnvOrNotify(envType[0])
           }
         },
     { type: 'separator' },
@@ -548,10 +558,13 @@ async function updateTrayMenu(): Promise<void> {
 export async function copyEnv(
   type: 'bash' | 'cmd' | 'powershell' | 'fish' | 'nushell'
 ): Promise<void> {
-  const { 'mixed-port': mixedPort = DEFAULT_MIHOMO_PORTS.mixed } = await getControledMihomoConfig()
+  const { http, socks } = localProxyPorts(await getControledMihomoConfig())
+  if (!http && !socks) throw new Error(t('sysproxy.error.noProxyPort'))
   const { sysProxy } = await getAppConfig()
-  const { host } = sysProxy
-  const proxyUrl = `http://${host || '127.0.0.1'}:${mixedPort}`
+  const proxyHost = sysProxy.host || '127.0.0.1'
+  // without the mixed port use the HTTP port, or the SOCKS port if that is the only one (#1572)
+  const proxyUrl =
+    !http && socks ? `socks5://${proxyHost}:${socks}` : `http://${proxyHost}:${http ?? 0}`
 
   let text: string
   switch (type) {
@@ -578,6 +591,16 @@ export async function copyEnv(
   }
 
   await writeClipboardText(text)
+}
+
+async function copyEnvOrNotify(
+  type: 'bash' | 'cmd' | 'powershell' | 'fish' | 'nushell'
+): Promise<void> {
+  try {
+    await copyEnv(type)
+  } catch (error) {
+    new Notification({ title: error instanceof Error ? error.message : String(error) }).show()
+  }
 }
 
 export async function showTrayIcon(): Promise<void> {

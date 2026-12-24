@@ -230,7 +230,8 @@ const validListenChannels = [
   'pluginConfigUpdated',
   'openPluginFile',
   'dnsOverrideAutoDisabled',
-  'sudoPasswordPrompt'
+  'sudoPasswordPrompt',
+  'menuBarAppearanceChanged'
 ] as const
 
 // 允许的 send channels 白名单

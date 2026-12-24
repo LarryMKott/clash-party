@@ -135,6 +135,8 @@ interface TunErrorHandler {
 }
 
 let activeLease: CoreProcessLease | null = null
+let stoppingLease: CoreProcessLease | null = null
+let stopInFlight: Promise<void> | null = null
 let activeLeaseUnsubscribe: (() => void) | null = null
 let activeOutputSession: CoreOutputSession | null = null
 let isRestarting = false
@@ -938,7 +940,9 @@ function setupCoreListeners(
       activeLease = null
       activeLeaseUnsubscribe?.()
       activeLeaseUnsubscribe = null
-      void lease.stop({ timeoutMs: coreShutdownTimeout }).catch(() => {})
+      void stopCoreLease(lease).catch((error) => {
+        managerLogger.error('Failed to stop core after startup failure', error)
+      })
     }
     reject(reason)
   }
@@ -1331,6 +1335,10 @@ async function tryAttachExistingHelperCore(): Promise<CoreStartAttempt | null> {
 
 async function startCoreInternal(detached = false, skipStop = false): Promise<CoreStartAttempt> {
   ensureNotShuttingDown()
+  if (stoppingLease) {
+    await stopCoreLease(stoppingLease)
+    ensureNotShuttingDown()
+  }
   clearTailscaleAuthNotifications()
   if (!detached && !skipStop) {
     const attached = await tryAttachExistingHelperCore()
@@ -1385,6 +1393,22 @@ export async function startCoreForStartup(): Promise<Promise<void>[]> {
   return queueCoreStart()
 }
 
+function stopCoreLease(lease: CoreProcessLease | null, force = false): Promise<void> {
+  if (stopInFlight) return stopInFlight
+  if (!lease) return Promise.resolve()
+
+  stoppingLease = lease
+  stopInFlight = lease
+    .stop({ force, keepWatchdog: true, timeoutMs: coreShutdownTimeout })
+    .then(() => {
+      stoppingLease = null
+    })
+    .finally(() => {
+      stopInFlight = null
+    })
+  return stopInFlight
+}
+
 async function stopCoreInternal(force = false, cancelStartup = true): Promise<void> {
   if (!force && process.platform === 'darwin') {
     try {
@@ -1397,15 +1421,10 @@ async function stopCoreInternal(force = false, cancelStartup = true): Promise<vo
   const stoppedLease = stopCoreProcessAndStreams(cancelStartup)
 
   try {
-    await stoppedLease?.stop({ force, timeoutMs: coreShutdownTimeout })
-  } catch (error) {
-    managerLogger.error(
-      `Core PID ${stoppedLease?.pid ?? 'unknown'} refused to exit within ${coreShutdownTimeout}ms`,
-      error
-    )
+    await stopCoreLease(stoppedLease ?? stoppingLease, force)
+  } finally {
+    await cleanupStoppedCoreResources()
   }
-
-  await cleanupStoppedCoreResources()
 }
 
 function stopCoreProcessAndStreams(cancelStartup = true): CoreProcessLease | null {
@@ -1465,7 +1484,7 @@ export async function stopCoreForExit(): Promise<void> {
   await Promise.allSettled([
     recoverDNS({ force: true, timeout: 750 }),
     cleanupStoppedCoreResources(),
-    stoppedLease?.stop({ keepWatchdog: true, timeoutMs: coreShutdownTimeout })
+    stopCoreLease(stoppedLease ?? stoppingLease)
   ])
 }
 

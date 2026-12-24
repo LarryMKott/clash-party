@@ -18,10 +18,12 @@ import {
   type LocalSubscriptionOptions
 } from '../../shared/local-config'
 import { bindProfileSource, findProfileSource } from '../../shared/profile-source'
+import { cloneLocal } from './clone'
 import {
   activeLocalProfileId,
   getLocalState,
   commitLocalState,
+  resolveLocalCompileOptions,
   withLocalConfigWrite,
   withLocalProfileScope
 } from './store'
@@ -68,7 +70,9 @@ async function withTargetLocalProfile<T>(
 }
 
 export async function previewLocalConfig(id?: string): Promise<LocalPreview> {
-  return compileLocalConfig(await resolveLocalDraft(await getLocalConfig(id)))
+  const profileId = id ?? (await activeLocalProfileId())
+  const draft = await resolveLocalDraft(await getLocalConfig(id))
+  return compileLocalConfig(draft, await resolveLocalCompileOptions(profileId))
 }
 export async function getLocalConfig(id?: string): Promise<LocalDraft> {
   return withTargetLocalProfile(id, getLocalState)
@@ -87,7 +91,10 @@ export async function exportLocalConfig(id?: string): Promise<LocalPreview & { p
 }
 export async function getLocalRulesEditor(): Promise<LocalRuleEditor> {
   const draft = await getLocalState()
-  const preview = compileLocalConfig(await resolveLocalDraft(draft))
+  const preview = compileLocalConfig(
+    await resolveLocalDraft(draft),
+    await resolveLocalCompileOptions()
+  )
   const subRules = parse(draft.modules['sub-rules'])
   return {
     rules: readLocalRules(draft),
@@ -444,7 +451,7 @@ export async function configureLocalSource(
       }
       const nextSource = (await resolveLocalDraft({ ...state, sources: [source] })).sources[0]
       if (!nextSource) throw new Error('找不到订阅来源')
-      const base = structuredClone(state)
+      const base = cloneLocal(state)
       if (previous && !base.sources.some((candidate) => candidate.profileId === profileId)) {
         base.sources.push(previous)
         if (previous.mode === 'extract') {
@@ -498,7 +505,7 @@ export async function removeLocalSource(profileId: string): Promise<void> {
         const state = await getLocalState()
         const previous = findProfileSource(state, currentItem)
         if (!previous) return
-        const next = structuredClone(state)
+        const next = cloneLocal(state)
         next.sources = next.sources.filter((s) => s.profileId !== profileId && s.id !== previous.id)
         if (previous.mode === 'extract') {
           const removedNames = new Set(
