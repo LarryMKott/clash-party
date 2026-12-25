@@ -6,11 +6,12 @@ import SettingItem from '@renderer/components/base/base-setting-item'
 import PacEditorModal from '@renderer/components/sysproxy/pac-editor-modal'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { platform } from '@renderer/utils/init'
-import { openUWPTool, triggerSysProxy } from '@renderer/utils/ipc'
-import { sysProxyBypassValidator } from '@renderer/utils/validate'
+import { mihomoHotReloadConfig, openUWPTool, triggerSysProxy } from '@renderer/utils/ipc'
+import { directIPValidator, sysProxyBypassValidator } from '@renderer/utils/validate'
 import React, { Key, useState } from 'react'
 import { MdDeleteForever } from 'react-icons/md'
 import { useTranslation } from 'react-i18next'
+import { DEFAULT_DIRECT_IPS } from '../../../shared/appConfig'
 
 const defaultPacScript = `
 function FindProxyForURL(url, host) {
@@ -59,14 +60,19 @@ const Sysproxy: React.FC = () => {
 
   const { t } = useTranslation()
   const { appConfig, patchAppConfig } = useAppConfig()
-  const { sysProxy } = appConfig || ({ sysProxy: { enable: false } } as IAppConfig)
+  const { sysProxy, directIPs = DEFAULT_DIRECT_IPS } =
+    appConfig ||
+    ({
+      sysProxy: { enable: false }
+    } as IAppConfig)
   const [changed, setChanged] = useState(false)
   const [values, originSetValues] = useState({
     enable: sysProxy.enable,
     host: sysProxy.host ?? '',
     bypass: sysProxy.bypass ?? defaultBypass,
     mode: sysProxy.mode ?? 'manual',
-    pacScript: sysProxy.pacScript ?? defaultPacScript
+    pacScript: sysProxy.pacScript ?? defaultPacScript,
+    directIPs: [...directIPs]
   })
 
   const setValues = (v: typeof values): void => {
@@ -90,6 +96,26 @@ const Sysproxy: React.FC = () => {
 
   const [openPacEditor, setOpenPacEditor] = useState(false)
 
+  const normalizedDirectIPs = values.directIPs.map((entry) => entry.trim()).filter(Boolean)
+  const hasInvalidDirectIPs = normalizedDirectIPs.some((entry) => !directIPValidator(entry))
+  const directIPInputs = hasInvalidDirectIPs ? values.directIPs : [...values.directIPs, '']
+  const getDirectIPError = (entry: string): string | undefined => {
+    const trimmedEntry = entry.trim()
+    if (trimmedEntry === '' || directIPValidator(trimmedEntry)) return undefined
+    return t('sysproxy.directIPs.invalid')
+  }
+  const handleDirectIPChange = (value: string, index: number): void => {
+    const next = [...values.directIPs]
+    if (index === next.length) {
+      if (value.trim() !== '') next.push(value)
+    } else if (value.trim() === '') {
+      next.splice(index, 1)
+    } else {
+      next[index] = value
+    }
+    setValues({ ...values, directIPs: next })
+  }
+
   const handleBypassChange = (value: string, index: number): void => {
     const newBypass = [...values.bypass]
     if (index === newBypass.length) {
@@ -111,7 +137,13 @@ const Sysproxy: React.FC = () => {
 
     // 保存当前的开关状态，以便在失败时恢复
     const previousState = values.enable
-    const sysProxyPatch: ISysProxyConfig = { ...values }
+    const sysProxyPatch: ISysProxyConfig = {
+      enable: values.enable,
+      host: values.host,
+      bypass: values.bypass,
+      mode: values.mode,
+      pacScript: values.pacScript
+    }
     if (hasInvalidBypass) {
       // 存在非法条目时不覆盖已保存的绕过列表，其它系统代理设置照常保存
       delete sysProxyPatch.bypass
@@ -120,8 +152,16 @@ const Sysproxy: React.FC = () => {
     }
 
     try {
-      await patchAppConfig({ sysProxy: sysProxyPatch })
+      await patchAppConfig({
+        sysProxy: sysProxyPatch,
+        ...(hasInvalidDirectIPs ? {} : { directIPs: normalizedDirectIPs })
+      })
       await triggerSysProxy(true)
+      try {
+        await mihomoHotReloadConfig()
+      } catch {
+        // 内核未启动时不阻断系统代理保存
+      }
 
       await patchAppConfig({ sysProxy: { enable: true } })
     } catch (e) {
@@ -241,6 +281,38 @@ const Sysproxy: React.FC = () => {
             </div>
           </>
         )}
+      </SettingCard>
+      <SettingCard title={t('sysproxy.directIPs.title')}>
+        <p className="text-tiny text-default-500">{t('sysproxy.directIPs.hint')}</p>
+        <div className="flex flex-col items-stretch mt-2">
+          {directIPInputs.map((entry, index) => (
+            <div key={index} className="mb-2 flex">
+              <Input
+                fullWidth
+                size="sm"
+                placeholder={t('sysproxy.directIPs.placeholder')}
+                value={entry}
+                isInvalid={Boolean(getDirectIPError(entry))}
+                errorMessage={getDirectIPError(entry)}
+                onValueChange={(v) => handleDirectIPChange(v, index)}
+              />
+              {index < values.directIPs.length && (
+                <Button
+                  className="ml-2"
+                  size="sm"
+                  variant="flat"
+                  color="warning"
+                  onPress={() => handleDirectIPChange('', index)}
+                >
+                  <MdDeleteForever className="text-lg" />
+                </Button>
+              )}
+            </div>
+          ))}
+          {hasInvalidDirectIPs && (
+            <div className="px-1 text-xs text-danger">{t('sysproxy.directIPs.notSaved')}</div>
+          )}
+        </div>
       </SettingCard>
     </BasePage>
   )

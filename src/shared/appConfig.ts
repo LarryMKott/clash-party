@@ -13,6 +13,8 @@ export const DEFAULT_LOCAL_DNS: ILocalDnsConfig = {
   addToFakeIpFilter: true
 }
 
+export const DEFAULT_DIRECT_IPS: string[] = []
+
 export const DEFAULT_ENABLE_TRAFFIC_LOGGER = true
 
 export const DEFAULT_USE_SUB_STORE = true

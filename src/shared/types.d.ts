@@ -292,6 +292,8 @@ interface ILocalDnsConfig {
 }
 
 interface IAppConfig {
+  /** 强制直连的 IP / CIDR 列表，同时作用于 TUN 路由排除、内核 DIRECT 规则与系统代理绕过 */
+  directIPs?: string[]
   mcpEnabled?: boolean
   mcpAllowWrites?: boolean
   mcpAutoApprove?: boolean

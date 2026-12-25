@@ -11,6 +11,7 @@ import { localProxyPorts } from '../utils/localProxyPorts'
 import { pacPort, startPacServer, stopPacServer } from '../resolve/server'
 import { proxyLogger } from '../utils/logger'
 import { resourcesFilesDir } from '../utils/dirs'
+import { directIPsToBypassEntries } from '../core/directIPs'
 
 let triggerSysProxyTimer: NodeJS.Timeout | null = null
 let triggerSysProxyQueue: Promise<void> = Promise.resolve()
@@ -136,7 +137,7 @@ export async function switchPacSysProxyToManual(): Promise<boolean> {
 }
 
 async function enableSysProxy(helperTimeout?: number, forceManual = false): Promise<void> {
-  const { sysProxy } = await getAppConfig()
+  const { sysProxy, directIPs } = await getAppConfig()
   const { host, bypass = defaultBypass } = sysProxy
   const mode = forceManual ? 'manual' : sysProxy.mode
   const { http: port = 0, socks = 0 } = localProxyPorts(await getControledMihomoConfig())
@@ -146,10 +147,10 @@ async function enableSysProxy(helperTimeout?: number, forceManual = false): Prom
   }
   if (!forceManual) await startPacServer()
   const proxyHost = forceManual ? '127.0.0.1' : host || '127.0.0.1'
-  const formattedBypass = bypass
-    .map((entry) => entry.trim())
-    .filter(Boolean)
-    .join(process.platform === 'win32' ? ';' : ',')
+  const effectiveBypass = [...bypass, ...directIPsToBypassEntries(directIPs)]
+  const formattedBypass = [
+    ...new Set(effectiveBypass.map((entry) => entry.trim()).filter(Boolean))
+  ].join(process.platform === 'win32' ? ';' : ',')
 
   if (process.platform === 'darwin') {
     // macOS 需要 helper 提权

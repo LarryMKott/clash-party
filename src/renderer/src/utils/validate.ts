@@ -228,3 +228,21 @@ export const isValidListenAddress = (input: string | undefined): ValidationResul
 
 export const isValidListenAddressFull = (input: string | undefined): ValidationResult =>
   validateListenAddress(input, true)
+
+/** 直连 IP / CIDR：支持 IPv4、IPv6（含 [IPv6] 写法）纯 IP 与合法前缀长度的 CIDR */
+export const directIPValidator: BooleanValidator = (value) => {
+  const normalizeIP = (raw: string): string => {
+    const trimmed = raw.trim()
+    return trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed
+  }
+  const trimmed = value.trim()
+  if (!trimmed) return false
+  if (!trimmed.includes('/')) return validator.isIP(normalizeIP(trimmed))
+  const parts = trimmed.split('/')
+  if (parts.length !== 2 || !/^\d+$/.test(parts[1])) return false
+  const ip = normalizeIP(parts[0])
+  const version = validator.isIP(ip, 4) ? 4 : validator.isIP(ip, 6) ? 6 : 0
+  if (!version) return false
+  const prefix = Number(parts[1])
+  return Number.isInteger(prefix) && prefix >= 0 && prefix <= (version === 4 ? 32 : 128)
+}

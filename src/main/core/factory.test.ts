@@ -12,11 +12,12 @@ const h = vi.hoisted(() => ({
   logDir: '',
   logFile: '',
   written: '',
-  writeCount: 0
+  writeCount: 0,
+  directIPs: [] as string[]
 }))
 
 vi.mock('../config', () => ({
-  getAppConfig: async () => ({}),
+  getAppConfig: async () => ({ directIPs: h.directIPs }),
   getProfileConfig: async () => ({ current: 'sub' }),
   getProfileItem: async () => ({ id: 'sub', type: 'remote', override: Object.keys(h.overrides) }),
   getProfile: async () => structuredClone(h.profile),
@@ -62,6 +63,7 @@ beforeEach(() => {
   vi.resetModules()
   h.written = ''
   h.writeCount = 0
+  h.directIPs = []
   h.overrides = {}
   h.jsOverrides = new Set()
   h.logDir = mkdtempSync(join(tmpdir(), 'factory-override-'))
@@ -288,5 +290,37 @@ describe('JS override script', () => {
 
     expect(config['mixed-port']).toBe(7891)
     expectScriptApplied()
+  })
+})
+
+describe('direct IPs', () => {
+  it('injects TUN route exclusion and prepends DIRECT rule from appConfig', async () => {
+    h.directIPs = ['163.47.43.235']
+    h.profile = { proxies: [], rules: ['MATCH,Proxy'] }
+
+    const { generateProfile } = await import('./factory')
+    await generateProfile()
+    const config = parse(h.written) as {
+      tun: { 'route-exclude-address': string[] }
+      rules: string[]
+    }
+
+    expect(config.tun['route-exclude-address']).toEqual(['163.47.43.235/32'])
+    expect(config.rules).toEqual(['IP-CIDR,163.47.43.235/32,DIRECT,no-resolve', 'MATCH,Proxy'])
+  })
+
+  it('injects IP-CIDR6 rules and /128 TUN exclusions for IPv6', async () => {
+    h.directIPs = ['2001:db8::1']
+    h.profile = { proxies: [], rules: ['MATCH,Proxy'] }
+
+    const { generateProfile } = await import('./factory')
+    await generateProfile()
+    const config = parse(h.written) as {
+      tun: { 'route-exclude-address': string[] }
+      rules: string[]
+    }
+
+    expect(config.tun['route-exclude-address']).toEqual(['2001:db8::1/128'])
+    expect(config.rules).toEqual(['IP-CIDR6,2001:db8::1/128,DIRECT,no-resolve', 'MATCH,Proxy'])
   })
 })

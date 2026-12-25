@@ -15,6 +15,7 @@ import { proxyLogger, systemLogger } from '../utils/logger'
 import { fillPacPorts, localProxyPorts } from '../utils/localProxyPorts'
 import { createCappedLogWritableStream } from '../utils/logFile'
 import { DEFAULT_USE_SUB_STORE } from '../../shared/appConfig'
+import { buildDirectIPsPacGuard } from '../core/directIPs'
 
 export let pacPort: number
 export let subStorePort: number
@@ -51,13 +52,23 @@ let pacServer: http.Server | undefined
 
 export async function startPacServer(): Promise<void> {
   await stopPacServer()
-  const { sysProxy } = await getAppConfig()
+  const { sysProxy, directIPs } = await getAppConfig()
   const { mode = 'manual', host: cHost, pacScript } = sysProxy
   if (mode !== 'auto') {
     return
   }
   const host = cHost || '127.0.0.1'
   let script = pacScript || defaultPacScript
+  // 用户自定义 PAC 时不注入，避免改动用户脚本；默认 PAC 加入直连 IP 判断
+  if (!pacScript) {
+    const guard = buildDirectIPsPacGuard(directIPs)
+    if (guard) {
+      script = script.replace(
+        'function FindProxyForURL(url, host) {',
+        `function FindProxyForURL(url, host) {\n  ${guard}`
+      )
+    }
+  }
   script = fillPacPorts(script, localProxyPorts(await getControledMihomoConfig()))
   pacPort = await findAvailablePort(10000)
   const server = http.createServer(async (_req, res) => {

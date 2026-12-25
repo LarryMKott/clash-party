@@ -29,6 +29,7 @@ import { atomicWriteFile } from '../utils/safeFile'
 import { normalizeCoreLogLevel } from './coreLog'
 import { evaluateDnsOverrideGuard, type DnsOverrideGuardResult } from './dnsOverrideGuard'
 import { applyLocalDnsConfig } from './localDns'
+import { applyDirectIPs } from './directIPs'
 
 const factoryLogger = createLogger('Factory')
 const SMART_OVERRIDE_ID = 'smart-core-override'
@@ -220,7 +221,8 @@ async function generateProfileUnlocked(
     disableDnsOverrideGuard = false,
     controlSniff = DEFAULT_CONTROL_SNIFF,
     useNameserverPolicy,
-    localDns
+    localDns,
+    directIPs
   } = appConfig
   // DNS 保护先于覆写和脚本处理，开关在内核应用成功后同步。
   const dnsGuard = evaluateDnsOverrideGuard(
@@ -289,6 +291,11 @@ async function generateProfileUnlocked(
       'Added Smart Override proxy server TUN route excludes',
       addedProxyServerRouteExcludes
     )
+  }
+  // 用户指定的直连 IP 独立于覆写与订阅生效，注入 TUN 排除和前置 DIRECT 规则
+  const directIPsApplied = applyDirectIPs(profile, directIPs)
+  if (directIPsApplied.cidrs.length > 0) {
+    factoryLogger.info('Applied direct IPs', directIPsApplied.cidrs)
   }
   // 删除空的局域网允许列表，避免局域网访问异常
   if (!profile['lan-allowed-ips']?.length) {
